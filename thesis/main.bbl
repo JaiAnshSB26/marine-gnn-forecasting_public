@@ -1,0 +1,75 @@
+\begin{thebibliography}{10}
+
+\bibitem{agarwal2021reward}
+Rishabh Agarwal, Max Schwarzer, Pablo~Samuel Castro, Aaron Courville, and
+  Marc~G. Bellemare.
+\newblock Deep reinforcement learning at the edge of the statistical precipice.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  volume~34, 2021.
+
+\bibitem{aiod2025dataset}
+{AI on Demand Platform}.
+\newblock Synthetic ais dataset of vessel proximity events.
+\newblock
+  \url{https://mylibrary.aiod.eu/resources/data_44lgbsHTEIj7Qpv2pPqTjs4u?category=Dataset},
+  2025.
+\newblock Accessed March 2026.
+
+\bibitem{chawla2002smote}
+Nitesh~V. Chawla, Kevin~W. Bowyer, Lawrence~O. Hall, and W.~Philip Kegelmeyer.
+\newblock {SMOTE}: Synthetic minority over-sampling technique.
+\newblock {\em Journal of Artificial Intelligence Research}, 16:321--357, 2002.
+
+\bibitem{hochreiter1997long}
+Sepp Hochreiter and J{"u}rgen Schmidhuber.
+\newblock Long short-term memory.
+\newblock {\em Neural Computation}, 9(8):1735--1780, 1997.
+
+\bibitem{huang2024dualpath}
+Feilong Huang, Zhuoran Liu, Xiaolei Li, Fangli Mou, Pengfei Li, and Zide Fan.
+\newblock Vessel trajectory prediction based on ais data: Dual-path
+  spatial-temporal attention network with multi-attribute information fusion.
+\newblock {\em Journal of Marine Science and Engineering}, 12(11):2031, 2024.
+
+\bibitem{kipf2017semi}
+Thomas~N. Kipf and Max Welling.
+\newblock Semi-supervised classification with graph convolutional networks.
+\newblock In {\em Proceedings of the 5th International Conference on Learning
+  Representations (ICLR)}, 2017.
+
+\bibitem{mnih2015dqn}
+Volodymyr Mnih, Koray Kavukcuoglu, David Silver, Andrei~A. Rusu, Joel Veness,
+  Marc~G. Bellemare, Alex Graves, Martin Riedmiller, Andreas~K. Fidjeland,
+  Georg Ostrovski, Stig Petersen, Charles Beattie, Amir Sadik, Ioannis
+  Antonoglou, Helen King, Dharshan Kumaran, Daan Wierstra, Shane Legg, and
+  Demis Hassabis.
+\newblock Human-level control through deep reinforcement learning.
+\newblock {\em Nature}, 518(7540):529--533, 2015.
+
+\bibitem{sutskever2014sequence}
+Ilya Sutskever, Oriol Vinyals, and Quoc~V. Le.
+\newblock Sequence to sequence learning with neural networks.
+\newblock {\em Advances in Neural Information Processing Systems}, 27, 2014.
+
+\bibitem{hasselt2016double}
+Hado van Hasselt, Arthur Guez, and David Silver.
+\newblock Deep reinforcement learning with double q-learning.
+\newblock In {\em Proceedings of the 30th AAAI Conference on Artificial
+  Intelligence}, pages 2094--2100, 2016.
+
+\bibitem{wang_lstm_repo}
+Dengyuan Wang.
+\newblock {LSTM for Trajectory Prediction}.
+\newblock \url{https://github.com/DengyuanWang/LSTM-for-Trajectory-Prediction},
+  2021.
+\newblock GitHub Repository.
+
+\bibitem{zhu2020beyond}
+Jiong Zhu, Yujun Yan, Lingxiao Zhao, Mark Heimann, Leman Akoglu, and Danai
+  Koutra.
+\newblock Beyond homophily in graph neural networks: Current limitations and
+  effective designs.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  volume~33, 2020.
+
+\end{thebibliography}

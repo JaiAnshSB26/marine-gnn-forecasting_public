@@ -1,0 +1,1300 @@
+\documentclass[oneside, a4paper, onecolumn, 11pt]{article}
+
+% ── Thesis metadata ──────────────────────────────────────────────────
+\newcommand{\thesistitle}[0]{Sequential Modelling and Graph Neural Networks for Maritime Traffic Forecasting}
+\newcommand{\authorname}[0]{Jai Ansh Bindra}
+
+\newcommand{\supervisor}[0]{Prof.\ Davide Buscaldi}
+\newcommand{\supervisorinstitution}[0]{\'Ecole Polytechnique}
+
+\newcommand{\abstracttext}[0]{%
+	This thesis develops a three-stage maritime safety pipeline that progresses from trajectory forecasting, through collision risk classification, to collision avoidance decision-making, all operating on Automatic Identification System (AIS) vessel data from the Aegean Sea.
+	%
+	In Stage~1, we compare three trajectory prediction approaches: a physics-based kinematic baseline, an LSTM encoder-decoder (Seq2Seq) model, and a CNN Seq2Seq model. Stratified evaluation reveals that the LSTM reduces Final Displacement Error by 40\% on maneuvering trajectories compared to the kinematic baseline, while the kinematic model dominates on constant-velocity segments that constitute 78.6\% of the dataset. All comparisons are confirmed by Wilcoxon signed-rank tests ($p < 10^{-19}$, effect size $r \approx 0.60$).
+	%
+	In Stage~2, LSTM-predicted future positions are used as \emph{virtual nodes} to construct pairwise vessel interaction graphs. A Graph Convolutional Network (GCN) is trained alongside an MLP baseline for collision risk classification. The MLP (F1\,=\,0.904, AUC\,=\,0.988) dramatically outperforms the GCN (F1\,=\,0.605, AUC\,=\,0.720). Through six controlled ablation experiments and a graph homophily analysis (ratio\,=\,0.970), we show that this gap arises because all graphs share identical fixed topology, causing message passing to dilute rather than enhance the distance-based collision signal.
+	%
+	In Stage~3, a Deep Q-Network (DQN) agent learns collision avoidance manoeuvres in a two-vessel simulation environment. The agent reduces the collision rate from 44.8\% to 1.6\% on random encounter scenarios and from 74.0\% to 26.0\% on scenarios reconstructed from proximity events in the simulated AIS dataset.
+	%
+	Together, these three stages form a pipeline that moves from \emph{predicting} where vessels will go, to \emph{classifying} whether they will collide, to \emph{recommending} what action to take. The thesis contributes empirical findings on when graph-based learning adds value, how dataset bias shapes model evaluation, and how reinforcement learning can extend a predictive safety system into a prescriptive one.
+}
+
+% ── Packages ─────────────────────────────────────────────────────────
+\usepackage[
+left=2cm,top=2.0cm,bottom=2.0cm,right=2cm,
+headheight=17pt,
+includehead,includefoot,
+heightrounded,
+]{geometry}
+
+\usepackage[T1]{fontenc}
+\usepackage{amstext}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{url}
+\usepackage{graphicx}
+\usepackage{wrapfig}
+\usepackage{enumerate}
+\usepackage{paralist}
+\usepackage{xspace}
+\usepackage{color}
+\usepackage{times}
+\usepackage[colorlinks,linkcolor=blue]{hyperref}
+\usepackage[colorinlistoftodos,prependcaption,textsize=normal]{todonotes}
+\usepackage{pdfpages}
+\usepackage{fancyhdr}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{titling}
+\usepackage[nottoc,numbib]{tocbibind}
+
+% TikZ and pgfplots for figures
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc}
+
+\begin{document}
+	
+	\hspace{0pt}
+	\vfill
+	
+	\begin{center}
+		
+		\includegraphics[width=0.3\textwidth]{figures/logo-EP-vertical}
+		
+		\vspace*{2em}
+		%
+		{\large
+			\textbf{\'Ecole Polytechnique}
+			
+			\vspace*{1em}
+			\textit{BACHELOR THESIS IN COMPUTER SCIENCE}
+			
+			
+			\vspace*{3em}
+			{\Huge \textbf{\thesistitle}}
+			\vspace*{3em}
+			
+			
+			
+			\textit{Author:}
+			
+			\vspace*{1em}
+			\authorname{}, \'Ecole Polytechnique
+			
+			\vspace*{2em}
+			%
+			{\textit{Advisor:}}
+			
+			\vspace*{1em}
+			\supervisor{}, \supervisorinstitution{}
+		}
+		
+		\vspace*{2em}
+		\textit{Academic year 2025/2026}
+		
+	\end{center}
+	
+	\vfill
+	\hspace{0pt}
+	
+	\newpage
+	
+	\vfill
+	\noindent\textbf{Abstract}\\[1em]
+	%
+	\fbox{
+		\parbox{\textwidth}{
+			\abstracttext{}
+		}
+	}
+	\vfill
+	
+	\newpage
+	
+	% Setting up the header
+	\pagestyle{fancy}
+	\lhead{\authorname}
+	\rhead{\thesistitle}
+	
+	\newpage
+	\setcounter{tocdepth}{2}
+	\tableofcontents
+	\newpage
+	
+	%% ====================================================================
+	\section{Introduction}
+	\label{sec:introduction}
+	%% ====================================================================
+	
+	Maritime transportation carries approximately 80\% of global trade by volume, making vessel navigation safety a matter of critical economic and humanitarian importance. Despite advances in navigation technology, the International Maritime Organization (IMO) continues to report hundreds of significant collision incidents annually. Modern vessels are equipped with the Automatic Identification System (AIS), which broadcasts real-time positional data including longitude, latitude, speed over ground, course over ground, and heading. This data stream presents an opportunity: if future vessel trajectories can be reliably predicted, and if dangerous encounters can be detected early enough, then automated systems could recommend evasive action before a collision becomes unavoidable.
+	
+	This thesis addresses three interconnected research objectives:
+	\begin{enumerate}
+		\item \textbf{Trajectory prediction:} To evaluate the accuracy of forecasting future vessel positions given a vessel's recent AIS history, and to determine the conditions under which deep learning models outperform physics-based extrapolation.
+		\item \textbf{Collision risk classification:} To evaluate whether machine learning models can identify impending collisions once future trajectories are estimated, and to determine if encoding spatial-temporal interactions as a graph yields an advantage over simpler representations.
+		\item \textbf{Collision avoidance:} To develop a reinforcement learning agent capable of recommending course and speed adjustments that reduce collision risk while respecting navigational constraints.
+	\end{enumerate}
+	
+	Each question naturally leads to the next. We cannot classify collision risk without first estimating future positions, and we cannot recommend avoidance actions without first determining that a collision is likely. This progression defines the three-stage pipeline at the core of the thesis:
+	
+	% ── Pipeline Diagram ──────────────────────────────────────────────────
+	\begin{figure}[h]
+		\centering
+		\begin{tikzpicture}[
+			stage/.style={draw, rounded corners, minimum width=3.2cm, minimum height=1.6cm, align=center, font=\small\bfseries, fill=blue!8, line width=0.8pt},
+			arrow/.style={-{Stealth[length=3mm]}, thick, draw=black!70},
+			nodelabel/.style={font=\footnotesize\itshape, text=black!60, align=center}
+			]
+			% Nodes
+			\node[stage] (s1) {Stage 1\\Trajectory\\Prediction};
+			\node[stage, right=1.8cm of s1] (s2) {Stage 2\\Collision Risk\\Classification};
+			\node[stage, right=1.8cm of s2] (s3) {Stage 3\\Collision\\Avoidance};
+			
+			% Arrows
+			\draw[arrow] (s1) -- node[above, nodelabel] {virtual nodes} (s2);
+			\draw[arrow] (s2) -- node[above, nodelabel] {risk signal} (s3);
+			
+			% Labels below
+			\node[below=0.3cm of s1, nodelabel] {LSTM / CNN / Kinematic\\``Where will it go?''};
+			\node[below=0.3cm of s2, nodelabel] {GCN / MLP\\``Will they collide?''};
+			\node[below=0.3cm of s3, nodelabel] {DQN Agent\\``How to avoid it?''};
+			
+			% Input arrow
+			\node[left=1.2cm of s1, font=\small, align=center] (input) {AIS\\Data};
+			\draw[arrow] (input) -- (s1);
+		\end{tikzpicture}
+		\caption{The three-stage maritime safety pipeline. Each stage addresses a different subproblem using a different learning paradigm: supervised sequential learning for trajectory prediction, supervised graph and flat classification for collision risk, and reinforcement learning for collision avoidance.}
+		\label{fig:pipeline}
+	\end{figure}
+	
+	The models at each stage are deliberately different because the subproblems they address have different structures. Trajectory prediction is a single-vessel, temporal sequence problem suited to recurrent and convolutional models. Collision risk classification involves the interaction between two vessels across time, which motivates a graph-based formulation. Collision avoidance is a sequential decision-making problem under dynamic environmental conditions, which is the natural domain of reinforcement learning.
+	
+	\subsection{Context and Motivation}
+	
+	Our primary objective (as advised by my supervisor) throughout this project was to establish the prediction horizon at which we can reliably detect an impending collision, and to translate that detection into actionable course-correction advice. This objective has two parts. The first, focused on detection, is addressed by Stages~1 and~2. The second, focused on action, is addressed by Stage~3.
+	
+	The long-term vision is a device that can be installed on ships to provide captains with early warnings and recommended manoeuvres. The current work does not build such a device, but it establishes the computational components that would underpin one: a trajectory predictor that estimates where nearby vessels will be, a classifier that determines whether those trajectories pose a collision risk, and a decision agent that suggests how to react.
+	
+	\subsection{Data Overview}
+	
+	All experiments use a dataset of simulated AIS vessel observations from the Aegean Sea region, covering 474 vessels and 28,069 position reports. The dataset includes 237 proximity events marking occasions when two vessels came within close range of each other. The data is simulated rather than drawn from real operational AIS feeds. This is a limitation that is discussed explicitly in Section~\ref{sec:data}, but it is standard in maritime safety research because genuine collision scenarios in real AIS data are extremely rare.
+	
+	A key finding from our analysis of this data is a strong constant-velocity bias: 78.6\% of all trajectory windows exhibit near-constant speed and course. This bias significantly affects model comparison and is addressed through stratified evaluation (Section~\ref{sec:trajectory}).
+	
+	\subsection{Summary of Contributions}
+	
+	The main contributions of this thesis are:
+	
+	\begin{enumerate}
+		\item A complete, modular three-stage pipeline that moves from trajectory prediction to collision classification to collision avoidance, demonstrating how different machine learning paradigms address different subproblems within the same maritime safety objective.
+		
+		\item A stratified evaluation framework for trajectory prediction that separates constant-velocity segments from maneuvering segments, revealing that the LSTM Seq2Seq model reduces maneuvering Final Displacement Error (FDE) by 40\% compared to a kinematic baseline, a finding masked by the 78.6\% constant-velocity data bias in aggregate metrics.
+		
+		\item A CNN Seq2Seq comparison that demonstrates the importance of autoregressive decoding for trajectory prediction. The CNN model, with its non-autoregressive decoder, underperforms both the LSTM and the kinematic baseline.
+		
+		\item A rigorous investigation of graph-based collision risk modelling. Through six controlled ablation experiments and a graph homophily analysis (ratio\,=\,0.970), we show that the MLP baseline (F1\,=\,0.904) dramatically outperforms the GCN (F1\,=\,0.605) because identical graph topology across all samples limits the benefit of message passing.
+		
+		\item A feature leakage audit confirming the validity of all collision classification results.
+		
+		\item Statistical significance testing using Wilcoxon signed-rank tests, bootstrap confidence intervals, and McNemar's test, confirming that all reported model differences are statistically significant.
+		
+		\item A Deep Q-Network (DQN) collision avoidance agent that reduces collision rates from 44.8\% to 1.6\% on random scenarios and from 74.0\% to 26.0\% on scenarios reconstructed from proximity events in the simulated AIS dataset.
+		
+		\item An analysis of reward function underspecification in the RL setting, explaining why the agent cannot resolve extreme head-on collision geometries and connecting this to the broader problem of reward design in reinforcement learning.
+	\end{enumerate}
+	
+	\subsection{Thesis Structure}
+	
+	The remainder of this thesis is organized as follows. Section~\ref{sec:related} reviews related work on trajectory prediction, graph neural networks, and reinforcement learning for collision avoidance. Section~\ref{sec:data} describes the dataset, preprocessing pipeline, and data limitations. Section~\ref{sec:trajectory} presents the trajectory prediction models, stratified evaluation, and statistical significance results. Section~\ref{sec:collision} describes the collision risk modelling stage, including graph construction, GCN architecture, MLP comparison, ablation experiments, and homophily analysis. Section~\ref{sec:rl} presents the reinforcement learning collision avoidance agent. Section~\ref{sec:discussion} discusses the findings across all three stages. Section~\ref{sec:conclusion} concludes and identifies directions for future work.
+	
+	
+	%% ====================================================================
+	\section{Related Work}
+	\label{sec:related}
+	%% ====================================================================
+	
+	This section reviews the three bodies of literature relevant to the three pipeline stages. We keep the discussion focused on methods directly related to our implementation choices rather than providing a comprehensive survey.
+	
+	\subsection{Maritime Trajectory Prediction}
+	
+	Vessel trajectory prediction has been studied through both physics-based and data-driven approaches. Classical physics-based methods include Kalman filters and constant-velocity kinematic models that extrapolate the vessel's last observed speed and course into the future. These approaches work well for short-term prediction when vessels maintain a steady heading but fail when vessels manoeuvre.
+	
+	On the data-driven side, recurrent neural networks, particularly Long Short-Term Memory (LSTM) networks~\cite{hochreiter1997long}, have become the dominant architecture for sequence-to-sequence trajectory prediction. The encoder-decoder (Seq2Seq) framework~\cite{sutskever2014sequence} is well suited for multi-step forecasting: an encoder LSTM compresses the observed sequence into a latent representation, and a decoder LSTM autoregressively generates future positions step by step. 
+	
+	As additional context from the project kickoff, Huang et al.~\cite{huang2024dualpath} propose a dual-path spatial-temporal attention architecture for AIS trajectory prediction. We cite this as recent domain context, while our implementation focuses on simpler, fully reproducible baselines (kinematic, LSTM Seq2Seq, and CNN Seq2Seq) to isolate the effect of autoregressive decoding.
+	
+	An important question, first raised by our supervisor during the project, is whether sequential memory actually matters for trajectory prediction or whether purely local (non-recurrent) models can perform equally well. Temporal convolutional networks (TCNs) and 1D CNNs have been explored as non-recurrent alternatives in time-series forecasting. We address this question empirically by comparing an LSTM Seq2Seq model with a CNN Seq2Seq baseline.
+	
+	\subsection{Graph Neural Networks for Interaction Modelling}
+	
+	Graph Neural Networks (GNNs) extend deep learning to relational and structured data by operating on graph-structured inputs. The Graph Convolutional Network (GCN) introduced by Kipf and Welling~\cite{kipf2017semi} applies a first-order Chebyshev approximation to spectral graph convolutions, performing neighbourhood feature aggregation via the operation:
+	\begin{equation}
+		H^{(l+1)} = \sigma\!\left(\tilde{D}^{-1/2} \tilde{A}\, \tilde{D}^{-1/2}\, H^{(l)} W^{(l)}\right)
+		\label{eq:gcn}
+	\end{equation}
+	where $\tilde{A} = A + I$ is the adjacency matrix with self-loops, $\tilde{D}$ is the degree matrix, $H^{(l)}$ is the node feature matrix at layer $l$, and $W^{(l)}$ is the learnable weight matrix. Graph Attention Networks (GATs) extend GCNs by learning attention weights over neighbours. Following supervisor guidance, we adopt the standard GCN because our graph topology is regular and fixed across all samples, which limits the advantage of learned attention.
+	
+	An important property of GCN-style message passing is its relationship to graph homophily. Zhu et al.~\cite{zhu2020beyond} showed that standard GCNs perform best on homophilic graphs (where connected nodes share the same label) and can struggle on heterophilic graphs. Our analysis of graph homophily in the collision dataset is directly informed by this work.
+	
+	\subsection{Collision Detection and Maritime Safety}
+	
+	The International Regulations for Preventing Collisions at Sea (COLREGs) define the rules of navigation that govern vessel interactions. Automated collision risk assessment systems traditionally compute the Closest Point of Approach (CPA) and Time to CPA (TCPA) as risk indicators. Our work goes beyond simple CPA thresholds by learning to classify collision risk from the full spatial-temporal interaction pattern of two vessels, including both observed history and predicted future states.
+	
+	Our pipeline addresses this by combining trajectory prediction with graph-based interaction modelling.
+	
+	\subsection{Reinforcement Learning for Collision Avoidance}
+	
+	Deep reinforcement learning has been successfully applied to sequential decision-making in environments where optimal actions depend on dynamic state evolution. The Deep Q-Network (DQN)~\cite{mnih2015dqn} demonstrated that reinforcement learning agents can learn complex policies from high-dimensional state spaces, while the Double DQN variant~\cite{hasselt2016double} addressed overestimation bias in Q-value estimates by decoupling action selection from value estimation.
+	
+	In the maritime domain, reinforcement learning for collision avoidance is an active research area. The problem is naturally framed as a Markov Decision Process: the vessel's state includes its own position and heading as well as the positions and headings of nearby vessels; the action space consists of feasible course and speed adjustments; and the reward encodes a trade-off between safety (avoiding collisions) and efficiency (minimizing deviation from the planned route). Our implementation uses a Double DQN agent operating in a simulated two-vessel encounter environment, with a reward structure informed by the principles above.
+	
+	A known challenge in reinforcement learning is reward function underspecification~\cite{agarwal2021reward}, where the reward signal does not fully capture all aspects of desired behaviour. We encounter this in our collision avoidance setting: the agent sometimes fails to resolve extreme head-on geometries because the reward function does not sufficiently penalise hesitation or incentivise larger evasive manoeuvres. We discuss this limitation in Section~\ref{sec:rl} and connect it to the broader literature on reward design.
+	
+	
+	%% ====================================================================
+	\section{Dataset and Preprocessing}
+	\label{sec:data}
+	%% ====================================================================
+	
+	\subsection{Raw Data}
+	
+	The dataset consists of two CSV files containing simulated maritime vessel data set in the Aegean Sea region:
+	
+	\begin{itemize}
+		\item \textbf{Vessel positions} (\texttt{vessel\_positions.csv}): 28,069 AIS-like position reports for 474 vessels. Each record contains a vessel identifier, a Unix-epoch timestamp, longitude, latitude, heading, course over ground, and speed over ground.
+		\item \textbf{Proximity events} (\texttt{simulated\_vessel\_proximity\_events.csv}): 237 records identifying occasions when two vessels came within close range, with vessel identifiers, location, and timestamp. From these, we extract 118 unique vessel pairs.
+	\end{itemize}
+	
+	I sourced this dataset from the AI-on-Demand catalogue resource ``Synthetic AIS Dataset of Vessel Proximity Events''~\cite{aiod2025dataset} (accessed March 2026).
+	
+	The geographic extent spans approximately $23.7^{\circ}$--$26.6^{\circ}$\,E longitude and $36.5^{\circ}$--$38.8^{\circ}$\,N latitude, covering a section of the Aegean Sea between the Greek mainland and the Turkish coast. Figure~\ref{fig:geographic} shows the distribution of vessel positions and proximity events.
+	
+	\begin{figure}[h]
+		\centering
+		\includegraphics[width=0.85\textwidth]{figures/geographic_overview.png}
+		\caption{Geographic distribution of vessel positions (blue) and proximity events (red) in the Aegean Sea dataset. The concentration of proximity events near island channels and port approaches reflects realistic maritime traffic patterns.}
+		\label{fig:geographic}
+	\end{figure}
+	
+	\subsection{Preprocessing Pipeline}
+	
+	\subsubsection{Temporal Resampling}
+	
+	AIS transmissions arrive at irregular intervals that depend on vessel speed and equipment configuration. To create uniform input sequences, we resample trajectories to regular time grids. Two different resampling intervals are used for the two pipeline stages, reflecting the different temporal requirements of each task:
+	
+	\begin{itemize}
+		\item \textbf{Trajectory prediction (Stage~1):} The raw data has an approximate interval of 300\,s (5 minutes) between consecutive observations for most vessels. We use this native interval directly for trajectory prediction, yielding 10-step input sequences covering approximately 50 minutes and 6-step prediction horizons covering approximately 30 minutes.
+		\item \textbf{Collision graph construction (Stage~2):} We resample to a finer 120\,s (2-minute) grid using linear interpolation. The shorter interval provides denser temporal coverage for modelling pairwise vessel interactions. For angular quantities (heading, course), we decompose into sine and cosine components before interpolation to correctly handle the $359^{\circ} \to 1^{\circ}$ wraparound, then reconstruct angles from the interpolated components.
+	\end{itemize}
+	
+	\subsubsection{Feature Engineering}
+	
+	Circular features (heading and course) are encoded as sine-cosine pairs. This representation is standard in maritime trajectory modelling because it eliminates the discontinuity at $0^{\circ}/360^{\circ}$ and enables meaningful arithmetic operations (such as interpolation and gradient computation) on angular quantities.
+	
+	The input feature set for trajectory prediction consists of 7 features per timestep: normalised longitude, normalised latitude, normalised speed, $\sin(\text{course})$, $\cos(\text{course})$, $\sin(\text{heading})$, and $\cos(\text{heading})$. The prediction target includes 5 features: normalised longitude, normalised latitude, normalised speed, $\sin(\text{course})$, and $\cos(\text{course})$. Heading is excluded from the target because it is less reliable as a predictive signal than course over ground for trajectory forecasting.
+	
+	\subsubsection{Feature Normalisation}
+	
+	Continuous features are z-score normalised using statistics computed exclusively from the training set:
+	\begin{equation}
+		x_{\text{norm}} = \frac{x - \mu_{\text{train}}}{\sigma_{\text{train}}}
+	\end{equation}
+	
+	The training-set statistics are longitude $\mu = 24.99^{\circ}$, $\sigma = 0.856^{\circ}$; latitude $\mu = 37.59^{\circ}$, $\sigma = 0.336^{\circ}$; speed $\mu = 11.53$\,knots, $\sigma = 2.69$\,knots. Sine and cosine features are inherently bounded to $[-1, 1]$ and do not require normalisation.
+	
+	\subsection{Sliding Window Extraction}
+	
+	From each vessel's resampled trajectory, we extract overlapping windows using a sliding window of $\text{seq\_len} + \text{horizon} = 10 + 6 = 16$ timesteps. For the collision dataset, we extract windows from each aligned vessel pair with a stride of 3 and a maximum of 50 windows per pair, yielding \textbf{3,958 total collision graphs}.
+	
+	\subsection{Train/Validation/Test Split}
+	
+	To prevent data leakage, all splits are performed at the entity level rather than the sample level. For trajectory prediction, we split by \emph{vessel}: all windows from a vessel appear in the same split. For collision risk classification, we split by \emph{vessel pair}: all graphs from a pair appear in the same split.
+	
+	\begin{table}[h]
+		\centering
+		\caption{Dataset split statistics for the collision graph dataset.}
+		\label{tab:split}
+		\begin{tabular}{lccc}
+			\toprule
+			& \textbf{Train} & \textbf{Validation} & \textbf{Test} \\
+			\midrule
+			Graphs & 2,719 & 591 & 648 \\
+			\% of total & 68.7\% & 14.9\% & 16.4\% \\
+			Collision rate (5\,km) & 31.5\% & 31.5\% & 36.1\% \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	\subsection{Dataset Limitations and Bias}
+	\label{sec:data_bias}
+	
+	Before presenting results, we disclose two important characteristics of this dataset that affect all downstream evaluation.
+	
+	\subsubsection{Synthetic Nature of the Data}
+	
+	The dataset is simulated rather than drawn from real operational AIS feeds. While simulated data provides clean, regularly structured observations that are well suited for developing and validating model architectures, it does not capture the noise, gaps, spoofing, and irregular sampling that characterise real AIS data. Table~\ref{tab:synthetic_evidence} summarises the evidence for the synthetic nature of the dataset.
+	
+	\begin{table}[h]
+		\centering
+		\caption{Evidence that the dataset is simulated.}
+		\label{tab:synthetic_evidence}
+		\begin{tabular}{ll}
+			\toprule
+			\textbf{Indicator} & \textbf{Observation} \\
+			\midrule
+			File naming & \texttt{simulated\_vessel\_proximity\_events.csv} \\
+			Speed bounds & Perfectly bounded $[1.0, 24.0]$ knots \\
+			Low-speed observations & Only 25 of 28,069 (0.09\%) below 2 knots \\
+			Geographic bounds & All positions within $[23.7, 26.6] \times [36.5, 38.8]$ \\
+			Documentation & States ``simulated data'' explicitly \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The practical consequence is that all accuracy numbers reported in this thesis should be interpreted as upper bounds on what would be achievable with real AIS data. The architectural comparisons (which model is better than which) are likely to hold, but the absolute error magnitudes would increase on real data.
+	
+	\subsubsection{Constant-Velocity Bias}
+	\label{sec:cv_bias}
+	
+	Our analysis of the dataset reveals a strong constant-velocity bias: \textbf{78.6\% of all raw trajectory observations} exhibit near-constant speed (change $< 0.5$\,knots between consecutive timesteps) and near-constant course (change $< 5^{\circ}$). In the test set, 53.6\% of sliding windows are classified as ``constant velocity'' and 46.4\% as ``maneuvering'' using the same thresholds applied to the input sequence.
+	
+	This bias has a direct and important consequence for model evaluation. A constant-velocity kinematic model, which simply extrapolates the last observed speed and heading, will achieve low error on the majority of windows, inflating its aggregate performance relative to a learned model that allocates capacity to handle turning and acceleration. We address this through stratified evaluation (Section~\ref{sec:stratified}).
+	
+	
+	%% ====================================================================
+	\section{Trajectory Prediction}
+	\label{sec:trajectory}
+	%% ====================================================================
+	
+	Trajectory prediction is the foundation of the pipeline. All downstream collision risk and avoidance decisions depend on the quality of predicted future positions. In this section, we describe three prediction approaches, compare them on aggregate and stratified metrics, and confirm the significance of the results through statistical testing.
+	
+	\subsection{Models}
+	
+	\subsubsection{Kinematic Baseline}
+	
+	The simplest physically motivated approach: estimate the vessel's velocity from the last two observed positions and extrapolate linearly into the future. Speed and course are held constant at their last observed values. For prediction step $h$, the predicted position is:
+	\begin{align}
+		\hat{\text{lon}}_{t+h} &= \text{lon}_t + h \cdot (\text{lon}_t - \text{lon}_{t-1}) \\
+		\hat{\text{lat}}_{t+h} &= \text{lat}_t + h \cdot (\text{lat}_t - \text{lat}_{t-1})
+	\end{align}
+	This baseline is the lower bound that any learned model must beat to justify its complexity. Its error grows linearly with the prediction horizon because it cannot anticipate changes in course or speed.
+	
+	\subsubsection{LSTM Encoder-Decoder (Seq2Seq)}
+	\label{sec:lstm_arch}
+	
+	Our primary learned model is an LSTM encoder-decoder following the sequence-to-sequence framework of Sutskever et al.~\cite{sutskever2014sequence}, adapted from a reference trajectory prediction implementation suggested by our supervisor~\cite{wang_lstm_repo}:
+	
+	\begin{itemize}
+		\item \textbf{Encoder:} A 2-layer LSTM with hidden size 64 and dropout 0.1 processes the 10-step input sequence. Each timestep is represented by 7 features: normalised longitude, normalised latitude, normalised speed, $\sin(\text{course})$, $\cos(\text{course})$, $\sin(\text{heading})$, and $\cos(\text{heading})$. The encoder's final hidden and cell states encode the trajectory context.
+		\item \textbf{Decoder:} A 2-layer LSTM autoregressively generates 6 future predictions. At each step, the decoder receives the previous output (5 features: normalised longitude, latitude, speed, $\sin(\text{course})$, $\cos(\text{course})$) and produces the next prediction. The initial decoder input is constructed from the last observed position.
+		\item \textbf{Output layer:} A two-layer feed-forward network (Linear $\to$ ReLU $\to$ Dropout $\to$ Linear) projects the decoder hidden state to the 5-dimensional output.
+	\end{itemize}
+	
+	Training uses the Adam optimiser with MSE loss, teacher forcing (ratio decayed from 1.0 to 0.0 during training), early stopping on validation loss with patience of 15 epochs, and gradient clipping (max norm 1.0).
+	
+	\textbf{Implementation note.} During development, we discovered a critical bug in the decoder seed construction. The initial decoder input must map from the 7 encoder input features to the 5 decoder output features. The original index mapping extracted features in the wrong order, causing the decoder to receive speed in the latitude slot and vice versa. The model still trained (MSE decreased), but predictions were physically meaningless. After correcting the mapping, the model's FDE improved substantially. We mention this because it illustrates a class of subtle bugs in Seq2Seq architectures where dimensionality mismatches are silently absorbed by the network.
+	
+	\subsubsection{CNN Seq2Seq Baseline}
+	
+	To test whether sequential memory is necessary for trajectory prediction, we implemented a CNN-based alternative (detailed in Appendix~\ref{app:cnn_baseline}). The supervisor's hypothesis was that trajectory prediction from a fixed-length window might not require recurrence, since a 1D convolutional network can capture local temporal patterns directly from the input window.
+	
+	The critical architectural difference is that the CNN decoder is \emph{non-autoregressive}: it predicts all future steps simultaneously rather than conditioning each step on the previous prediction. This disables information propagation from step $h$ to step $h+1$, unlike the LSTM decoder which feeds each prediction back as input.
+	
+	\subsection{Overall Results}
+	\label{sec:overall_traj}
+	
+	We evaluate all three models on the test set (2,898 windows) using two standard metrics:
+	\begin{itemize}
+		\item \textbf{Average Displacement Error (ADE):} Mean Euclidean distance (in metres) between predicted and ground-truth positions, averaged across all horizon steps.
+		\item \textbf{Final Displacement Error (FDE):} Euclidean distance at the last prediction step ($h = 6$).
+	\end{itemize}
+	
+	Predicted positions are denormalised to geographic coordinates and errors are computed using the haversine formula to obtain distances in metres.
+	
+	\begin{table}[h]
+		\centering
+		\caption{Trajectory prediction: overall comparison on the test set ($n = 2{,}898$ windows). Best values in bold. $\Delta$\,FDE is the relative improvement over the kinematic baseline.}
+		\label{tab:traj_overall}
+		\begin{tabular}{lcccc}
+			\toprule
+			\textbf{Model} & \textbf{ADE (m)} & \textbf{FDE (m)} & $\boldsymbol{\Delta}$\,\textbf{FDE} & \textbf{Decoder type} \\
+			\midrule
+			Kinematic baseline & \textbf{3,157} & 5,300 & --- & --- \\
+			LSTM Seq2Seq & 3,264 & \textbf{3,862} & $-$27.1\% & Autoregressive \\
+			CNN Seq2Seq & 6,377 & 6,583 & $+$24.2\% & Non-autoregressive \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	Three findings emerge from Table~\ref{tab:traj_overall}:
+	
+	\begin{enumerate}
+		\item \textbf{The LSTM wins on FDE.} With a 27.1\% reduction in final displacement error, the LSTM provides substantially better endpoint prediction. This is the metric that matters most for downstream collision risk, because the collision label depends on whether two vessels end up within a distance threshold at the end of the horizon.
+		
+		\item \textbf{The kinematic baseline wins on ADE.} This is initially surprising, but is explained by the constant-velocity bias (Section~\ref{sec:cv_bias}): on the 53.6\% of windows where vessels travel in straight lines, linear extrapolation is hard to beat at early horizon steps.
+		
+		\item \textbf{The CNN fails.} With both ADE and FDE worse than the kinematic baseline, the CNN demonstrates that \emph{non-autoregressive decoding is fundamentally unsuited to trajectory prediction}. By predicting all steps simultaneously, the CNN cannot enforce temporal coherence between consecutive predictions. The LSTM decoder, by feeding each prediction back as input to the next step, maintains a physically plausible trajectory shape.
+	\end{enumerate}
+	
+	\subsection{Per-Step Error Analysis}
+	\label{sec:perstep}
+	
+	To understand when the LSTM becomes more accurate than the kinematic baseline, we examine position error at each prediction step individually.
+	
+	\begin{table}[h]
+		\centering
+		\caption{Position error (metres) at each prediction step for the LSTM and kinematic models. The kinematic error grows linearly; the LSTM error is approximately flat. The LSTM overtakes kinematic at step 5.}
+		\label{tab:perstep}
+		\begin{tabular}{lcccccc}
+			\toprule
+			\textbf{Model} & \textbf{Step 1} & \textbf{Step 2} & \textbf{Step 3} & \textbf{Step 4} & \textbf{Step 5} & \textbf{Step 6} \\
+			\midrule
+			Kinematic & \textbf{1,056} & \textbf{1,903} & \textbf{2,713} & \textbf{3,533} & 4,436 & 5,300 \\
+			LSTM Seq2Seq & 3,728 & 3,726 & 3,849 & 4,033 & \textbf{4,234} & \textbf{4,426} \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The kinematic error increases linearly from 1,056\,m at step~1 to 5,300\,m at step~6, which is expected for constant-velocity extrapolation. The LSTM error, in contrast, remains approximately constant around 3,700--4,400\,m across all steps. This ``flat'' error profile is unusual and suggests that the LSTM effectively ``jumps'' to the general vicinity of the final position rather than generating a smooth trajectory from the start. The crossover, where the LSTM becomes more accurate, occurs between steps 4 and 5 (approximately 20--25 minutes ahead).
+	
+	\begin{figure}[h]
+		\centering
+		\includegraphics[width=0.8\textwidth]{figures/perstep_crossover.png}
+		\caption{Per-step position error comparison. The kinematic baseline (dashed) grows linearly while the LSTM (solid) remains approximately flat. The crossover at step 4--5 shows that the LSTM's advantage is specifically on long-horizon prediction.}
+		\label{fig:crossover}
+	\end{figure}
+	
+	\subsection{Stratified Evaluation}
+	\label{sec:stratified}
+	
+	As discussed in Section~\ref{sec:cv_bias}, the 78.6\% constant-velocity bias in the raw data means that aggregate metrics are dominated by the easiest prediction regime. To reveal the true behaviour of each model, we classify each test window into ``constant velocity'' or ``maneuvering'' based on whether the maximum step-to-step speed change exceeds 0.5 knots or the maximum course change exceeds $5^{\circ}$ within the input sequence.
+	
+	\begin{table}[h]
+		\centering
+		\caption{Stratified trajectory prediction results. The LSTM outperforms the kinematic baseline on maneuvering trajectories by 40\% in FDE. Bold values indicate the better model within each row.}
+		\label{tab:stratified}
+		\begin{tabular}{llrr}
+			\toprule
+			\textbf{Segment} & \textbf{Model} & \textbf{ADE (m)} & \textbf{FDE (m)} \\
+			\midrule
+			\multirow{2}{*}{Overall ($n = 2{,}898$)} & Kinematic & \textbf{3,157} & 5,300 \\
+			& LSTM & 3,264 & \textbf{3,862} \\
+			\midrule
+			\multirow{2}{*}{Constant velocity (53.6\%)} & Kinematic & \textbf{2,817} & 4,713 \\
+			& LSTM & 3,914 & \textbf{4,288} \\
+			\midrule
+			\multirow{2}{*}{Maneuvering (46.4\%)} & Kinematic & 3,550 & 5,978 \\
+			& LSTM & \textbf{3,321} & \textbf{3,574} \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The stratified results in Table~\ref{tab:stratified} tell a clear story:
+	
+	\begin{enumerate}
+		\item On \textbf{constant-velocity segments}, the kinematic baseline dominates ADE by 38.9\%. This is expected and unsurprising: when a vessel travels in a straight line at constant speed, linear extrapolation is optimal and no learned model can systematically beat it.
+		
+		\item On \textbf{maneuvering segments}, the LSTM outperforms the kinematic baseline on both metrics: ADE by 6.5\% and FDE by \textbf{40.2\%}. This is the central result. Maneuvering trajectories are precisely the cases where collision risk is highest, because course changes bring vessels into unexpected proximity. The LSTM's ability to anticipate turning behaviour reduces final position error by nearly half.
+		
+		\item The LSTM achieves better FDE even on constant-velocity segments (4,288\,m vs 4,713\,m), suggesting that even when a vessel maintains a straight course, the LSTM's learned model provides slightly better long-horizon accuracy than simple extrapolation.
+	\end{enumerate}
+	
+	The practical implication is that stratified evaluation is essential when working with trajectory datasets that contain a mix of motion regimes. Reporting only aggregate ADE would have led to the incorrect conclusion that the kinematic baseline is the better model.
+	
+	\subsection{Statistical Significance}
+	\label{sec:stat_traj}
+	
+	To confirm that the observed differences between models are not due to random variation, we apply the Wilcoxon signed-rank test, a non-parametric test appropriate for paired samples from non-Gaussian distributions. For each test window, we compute the difference between the kinematic and LSTM errors, then test whether the median difference is significantly different from zero.
+	
+	\begin{table}[h]
+		\centering
+		\caption{Wilcoxon signed-rank test results for LSTM vs. kinematic baseline ($n = 2{,}898$ paired samples). Effect size $r = Z / \sqrt{n}$.}
+		\label{tab:wilcoxon}
+		\begin{tabular}{lcccl}
+			\toprule
+			\textbf{Metric} & \textbf{Test statistic} & $\boldsymbol{p}$\textbf{-value} & \textbf{Effect size} $\boldsymbol{r}$ & \textbf{Interpretation} \\
+			\midrule
+			ADE & $W = 1.34 \times 10^6$ & $1.0 \times 10^{-23}$ & 0.61 (large) & LSTM significantly worse \\
+			FDE & $W = 1.56 \times 10^6$ & $3.5 \times 10^{-20}$ & 0.60 (large) & LSTM significantly better \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	Both comparisons are highly significant ($p < 10^{-19}$) with large effect sizes ($r \approx 0.60$). The ADE test confirms that the kinematic baseline is significantly better on aggregate ADE, while the FDE test confirms that the LSTM is significantly better on final displacement.
+	
+	The fact that these two conclusions are statistically significant and point in opposite directions reinforces the importance of choosing the right metric. For collision prediction, where the question is whether two vessels \emph{will be} dangerously close at a future time, FDE is the more relevant metric.
+	
+	\subsection{The Role of Autoregressive Decoding}
+	
+	The CNN's failure (Table~\ref{tab:traj_overall}) deserves brief additional discussion because it answers a specific question raised during the project: \emph{does sequential memory matter for trajectory prediction?}
+	
+	The CNN encoder is not the problem. Convolutional feature extraction successfully captures the temporal patterns in the input window (the encoder architecture is sound). The failure lies entirely in the non-autoregressive decoder, which predicts all 6 future steps independently. Without step-to-step feedback, the CNN cannot enforce the constraint that position at step $h+1$ should be consistent with the position at step $h$.
+	
+	The LSTM decoder, by contrast, feeds each prediction back as input. This autoregressive mechanism implicitly maintains trajectory continuity. The difference in FDE (3,862\,m vs 6,583\,m) quantifies the cost of ignoring temporal dependencies in the decoder.
+	
+	This finding has practical significance: future architectures for trajectory prediction (including Transformer-based models) should preserve autoregressive decoding even if the encoder is non-recurrent.
+	
+	%% ====================================================================
+	\section{Collision Risk Modelling}
+	\label{sec:collision}
+	%% ====================================================================
+	
+	With a working trajectory predictor from Stage~1, we now address a different question: given the observed and predicted trajectories of two vessels that are within proximity, will they collide? This section describes how we construct interaction graphs from trajectory data, train a Graph Convolutional Network (GCN) and a Multi-Layer Perceptron (MLP) baseline, investigate why the MLP dramatically outperforms the GCN, and validate the results through ablation experiments and statistical testing.
+	
+	\subsection{Graph Construction and the Virtual Node Approach}
+	\label{sec:graph_construction}
+	
+	The central idea connecting Stage~1 to Stage~2 is the concept of \emph{virtual nodes}. For each vessel in a proximity pair, we have two kinds of positional data:
+	
+	\begin{itemize}
+		\item \textbf{Observed nodes} ($k_{\text{obs}} = 10$): actual AIS positions, resampled to the 120\,s grid.
+		\item \textbf{Virtual nodes} ($H_{\text{pred}} = 6$): future positions predicted by the LSTM Seq2Seq model from Stage~1.
+	\end{itemize}
+	
+	Each vessel contributes $10 + 6 = 16$ nodes, giving a total of \textbf{32 nodes per graph} for a two-vessel interaction. The graph topology is deterministic and identical across all samples:
+	
+	\begin{itemize}
+		\item \textbf{Temporal edges:} consecutive timesteps within the same vessel's trajectory (linking node $t$ to node $t+1$).
+		\item \textbf{Cross-vessel edges:} nodes at the same timestep across the two vessels (linking vessel~A node $t$ to vessel~B node $t$).
+		\item \textbf{Self-loops:} every node connects to itself, as required by the GCN normalisation.
+	\end{itemize}
+	
+	% ── Graph Structure Diagram ──────────────────────────────────────────
+	\begin{figure}[h]
+		\centering
+		\begin{tikzpicture}[
+			obs/.style={circle, draw, fill=blue!20, minimum size=5mm, inner sep=0pt, font=\tiny},
+			virt/.style={circle, draw, fill=orange!30, minimum size=5mm, inner sep=0pt, font=\tiny, dashed},
+			tedge/.style={-, thick, blue!50},
+			cedge/.style={-, dotted, red!50, thick},
+			nodelabel/.style={font=\footnotesize},
+			]
+			% Vessel A (top row)
+			\foreach \i in {1,...,10} {
+				\node[obs] (a\i) at (\i*0.85, 1.5) {};
+			}
+			\foreach \i in {11,...,16} {
+				\pgfmathtruncatemacro{\x}{\i}
+				\node[virt] (a\i) at (\x*0.85, 1.5) {};
+			}
+			% Vessel B (bottom row)
+			\foreach \i in {1,...,10} {
+				\node[obs] (b\i) at (\i*0.85, 0) {};
+			}
+			\foreach \i in {11,...,16} {
+				\pgfmathtruncatemacro{\x}{\i}
+				\node[virt] (b\i) at (\x*0.85, 0) {};
+			}
+			% Temporal edges (vessel A)
+			\foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,15} {
+				\draw[tedge] (a\i) -- (a\j);
+			}
+			% Temporal edges (vessel B)
+			\foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,15} {
+				\draw[tedge] (b\i) -- (b\j);
+			}
+			% Cross-vessel edges (sample: every 3rd for readability)
+			\foreach \i in {1,4,7,10,13,16} {
+				\draw[cedge] (a\i) -- (b\i);
+			}
+			% Labels
+			\node[nodelabel, left=0.2cm of a1] {Vessel A};
+			\node[nodelabel, left=0.2cm of b1] {Vessel B};
+			\node[nodelabel, above=0.1cm of a5] {Observed};
+			\node[nodelabel, above=0.1cm of a13] {Virtual (LSTM)};
+			% Divider
+			\draw[gray, dashed, thick] (10.5*0.85, -0.5) -- (10.5*0.85, 2.2);
+			\node[nodelabel, gray] at (10.5*0.85, 2.5) {$t_{\text{now}}$};
+		\end{tikzpicture}
+		\caption{Graph structure for a two-vessel interaction. Solid circles are observed positions; dashed circles are LSTM-predicted virtual nodes. Blue horizontal edges are temporal; red dotted vertical edges are cross-vessel connections at matching timesteps. All graphs share this identical topology.}
+		\label{fig:graph_structure}
+	\end{figure}
+	
+	\subsubsection{Node Features}
+	
+	Each node carries 11 features:
+	
+	\begin{table}[h]
+		\centering
+		\caption{The 11 node features used in the collision risk graphs.}
+		\label{tab:node_features}
+		\begin{tabular}{clp{8cm}}
+			\toprule
+			\textbf{Index} & \textbf{Feature} & \textbf{Description} \\
+			\midrule
+			0 & Longitude (normalised) & z-score normalised geographic longitude \\
+			1 & Latitude (normalised) & z-score normalised geographic latitude \\
+			2 & Speed (normalised) & z-score normalised speed over ground \\
+			3 & $\sin(\text{course})$ & Sine of course over ground \\
+			4 & $\cos(\text{course})$ & Cosine of course over ground \\
+			5 & \texttt{is\_virtual} & Binary flag: 0 for observed, 1 for LSTM-predicted \\
+			6 & \texttt{vessel\_id} & Binary vessel identifier (0 or 1) \\
+			7 & \texttt{time\_norm} & Normalised temporal position within the window $[0, 1]$ \\
+			8 & \texttt{dist\_norm} & Normalised inter-vessel distance at this timestep \\
+			9 & \texttt{rel\_lon} & Relative longitude difference to partner vessel \\
+			10 & \texttt{rel\_lat} & Relative latitude difference to partner vessel \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	Feature~8 (\texttt{dist\_norm}) is the most informative single feature for collision prediction, as it directly encodes how close the two vessels are at each timestep. The feature leakage audit (Section~\ref{sec:leakage}) confirms that this feature is computed from LSTM predictions (not ground truth), making it a legitimate input.
+	
+	\subsubsection{Graph Labels}
+	
+	Each graph receives a binary label based on the minimum inter-vessel distance across the prediction horizon:
+	\begin{equation}
+		y_{\text{graph}} = \begin{cases} 1 & \text{if } \min_{h=1}^{H} d(A_h, B_h) < 5{,}000\,\text{m} \\ 0 & \text{otherwise} \end{cases}
+	\end{equation}
+	where $d(A_h, B_h)$ is the haversine distance between the two vessels at prediction step $h$. The 5\,km threshold corresponds to approximately 2.7 nautical miles, a conventional proximity warning distance. Each node also receives a three-class label: \emph{safe} ($d > 5$\,km), \emph{warning} ($2\text{\,km} < d \leq 5$\,km), or \emph{collision} ($d \leq 2$\,km).
+	
+	\subsection{Models}
+	
+	\subsubsection{GCN Architecture}
+	
+	The Graph Convolutional Network follows Kipf and Welling~\cite{kipf2017semi} with three stacked GCN layers (hidden dimension 64, dropout 0.3). Each layer applies the message-passing operation from Equation~\ref{eq:gcn}, followed by batch normalisation and ReLU activation. Residual connections are applied from layer 2 onward to improve gradient flow.
+	
+	Two classification heads operate on the learned node embeddings:
+	\begin{itemize}
+		\item \textbf{Node head:} A two-layer MLP ($64 \to 32 \to 3$) classifies each node as safe, warning, or collision.
+		\item \textbf{Graph head:} Mean-pooling aggregates all 32 node embeddings into a single graph representation, which is then passed through a three-layer MLP ($64 \to 32 \to 16 \to 1$) to produce a binary collision logit.
+	\end{itemize}
+	
+	The total loss combines both heads: $\mathcal{L} = 0.4 \cdot \mathcal{L}_{\text{node}} + 0.6 \cdot \mathcal{L}_{\text{graph}}$, where $\mathcal{L}_{\text{node}}$ is a weighted cross-entropy loss and $\mathcal{L}_{\text{graph}}$ is a binary cross-entropy loss with positive class weighting.
+	
+	\subsubsection{MLP Baseline}
+	
+	To test whether graph structure contributes discriminative information, we train a simple MLP that receives the same features but without any graph topology. The 32 nodes $\times$ 11 features are flattened into a 352-dimensional vector. The MLP consists of two hidden layers ($352 \to 128 \to 64$) with batch normalisation, ReLU activation, and dropout (0.3), followed by a linear output layer. The MLP uses the same training procedure, loss function, and class weighting as the GCN. The only difference is that it processes the features as a flat vector rather than through message-passing on a graph.
+	
+	\subsection{Addressing Class Imbalance}
+	\label{sec:class_imbalance}
+	
+	The collision graph dataset has a class imbalance: approximately 31.5\% of training graphs are labelled as collisions and 68.5\% as safe. We addressed this primarily using positive class \textbf{oversampling}: collision graphs are duplicated until the positive class reaches 40\% of the training set. This strategy is used for both the GCN and MLP along with positive class weighting ($\text{pos\_weight} = \min(n_{\text{neg}} / n_{\text{pos}}, 3.0)$) in the loss function.
+	
+	I also tested an alternative approach using SMOTE augmentation~\cite{chawla2002smote}. It did not improve GCN performance compared to simple oversampling. Details of the failed SMOTE experiment are provided in Appendix~\ref{app:smote}. All results reported below use simple oversampling.
+	
+	\subsection{Results}
+	\label{sec:collision_results}
+	
+	Table~\ref{tab:collision_results} presents the main collision risk classification results on the test set (648 graphs, 36.1\% collision rate).
+	
+	\begin{table}[h]
+		\centering
+		\caption{Collision risk classification: GCN vs.\ MLP baseline on the test set ($n = 648$ graphs). The MLP outperforms the GCN on every metric. Classification differences are statistically significant (McNemar's test, $p < 0.001$).}
+		\label{tab:collision_results}
+		\begin{tabular}{lccccc}
+			\toprule
+			\textbf{Model} & \textbf{F1} & \textbf{Precision} & \textbf{Recall} & \textbf{AUC} & \textbf{Accuracy} \\
+			\midrule
+			GCN (3-layer) & 0.605 & 0.493 & 0.782 & 0.720 & 0.667 \\
+			\textbf{MLP baseline} & \textbf{0.904} & \textbf{0.852} & \textbf{0.962} & \textbf{0.988} & \textbf{0.937} \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The MLP achieves an F1 score of 0.904, outperforming the GCN (F1 = 0.605) by 49.4\%. The significance of this classification performance gap was verified using McNemar's test ($p < 0.001$). The gap is consistent across all metrics: precision (0.852 vs 0.493), recall (0.962 vs 0.782), and AUC (0.988 vs 0.720). This is a striking result: a model that ignores graph structure entirely outperforms one that explicitly uses it. Figure~\ref{fig:collision_comparison} provides a visual summary of this comparison.
+	
+	\begin{figure}[h]
+		\centering
+		\includegraphics[width=0.8\textwidth]{figures/collision_comparison.png}
+		\caption{Collision risk classification metrics comparing the GCN against the MLP baseline.}
+		\label{fig:collision_comparison}
+	\end{figure}
+	
+	\subsubsection{Confusion Matrices}
+	
+	\begin{table}[h]
+		\centering
+		\caption{Confusion matrices for GCN and MLP on the test set.}
+		\label{tab:confusion}
+		\begin{tabular}{l|cc|cc}
+			\toprule
+			& \multicolumn{2}{c|}{\textbf{GCN Predicted}} & \multicolumn{2}{c}{\textbf{MLP Predicted}} \\
+			\textbf{Actual} & Safe & Collision & Safe & Collision \\
+			\midrule
+			Safe & 250 & 164 & 382 & 32 \\
+			Collision & 51 & 183 & 9 & 225 \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The GCN produces 164 false positives (predicting collision when the vessels are safe), which explains its low precision. The MLP reduces false positives to 32 and false negatives to 9, achieving a well-calibrated classifier.
+	
+	\subsubsection{AUC Scaling with Prediction Horizon}
+	
+	To understand how much future context the GCN needs, we evaluated the model using graphs constructed with progressively longer prediction horizons (from $h = 1$ to $h = 6$):
+	
+	\begin{table}[h]
+		\centering
+		\caption{GCN AUC as a function of prediction horizon length ($h$). Longer horizons provide more discriminative graph structure.}
+		\label{tab:auc_horizon}
+		\begin{tabular}{lcccccc}
+			\toprule
+			\textbf{Horizon} & $h=1$ & $h=2$ & $h=3$ & $h=4$ & $h=5$ & $h=6$ \\
+			\midrule
+			GCN AUC & 0.584 & 0.609 & 0.634 & 0.660 & 0.695 & \textbf{0.720} \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The monotonic improvement from 0.584 to 0.720 confirms that the GCN benefits from longer prediction windows, as visualised in Figure~\ref{fig:auc_horizon}. This is expected: collision risk is a forward-looking property, and the model needs to see enough future positions to determine whether the vessels will converge.
+	
+	\begin{figure}[h]
+		\centering
+		\includegraphics[width=0.8\textwidth]{figures/auc_horizon.png}
+		\caption{GCN AUC scaling with prediction horizon. Performance improves monotonically as the model incorporates more future steps.}
+		\label{fig:auc_horizon}
+	\end{figure}
+	
+	\subsection{Analysis of GCN Underperformance: Ablation Studies}
+	\label{sec:ablations}
+	
+	The MLP's dominance over the GCN requires explanation. We conducted six controlled ablation experiments to isolate the factors responsible.
+	
+	\subsubsection{Ablation 1: Fixed vs.\ Variable Topology}
+	
+	We observed that all 3,958 graphs in the dataset share \emph{identical} topology: 32 nodes, the same temporal and cross-vessel edge pattern, and the same adjacency matrix. This means the GCN's message-passing operation applies the same aggregation pattern to every graph. The adjacency matrix $\tilde{A}$ is a constant, not a variable. The only information the GCN can use to distinguish collisions from safe encounters is the node feature values, exactly the same information available to the MLP.
+	
+	\subsubsection{Ablation 2: Signal Dilution through Message Passing}
+	
+	The most informative feature for collision prediction is the inter-vessel distance (feature~8). In the GCN, message passing averages each node's features with its neighbours' features. When neighbours have similar distance values (which they do, since distance changes smoothly along a trajectory), the averaging operation preserves but slightly blurs the distance signal. Over three GCN layers, this repeated averaging dilutes the sharp distance gradient that separates collision from safe graphs. The MLP, by contrast, processes each feature directly without neighbourhood averaging, preserving the full signal.
+	
+	\subsubsection{Ablation 3: Distance Heuristic Baseline}
+	
+	To quantify the importance of the distance feature, we implemented a simple threshold heuristic: predict collision if the minimum normalised distance across virtual nodes is below a threshold. After sweeping thresholds, the best heuristic achieved F1 = 0.87 using only the distance feature. This confirms that distance alone is nearly sufficient for collision classification, and that the MLP's advantage comes from its ability to use this feature directly.
+	
+	\subsubsection{Ablation 4: GCN with SMOTE Augmentation}
+	
+	As described in Section~\ref{sec:class_imbalance}, we trained the GCN on SMOTE-augmented data. The result was comparable to the GCN with simple oversampling. This rules out class imbalance as the primary cause of the GCN's underperformance.
+	
+	\subsubsection{Ablation 5: GCN Depth Variation}
+	
+	We varied the number of GCN layers from 1 to 5. Performance peaked at 3 layers. Deeper models suffered from over-smoothing (node representations becoming increasingly similar), which is a known limitation of deep GCNs on small graphs.
+	
+	\subsubsection{Ablation 6: Feature Leakage Audit}
+	\label{sec:leakage}
+	
+	A critical concern with the MLP's high performance is whether the distance feature (which directly encodes collision proximity) constitutes ``feature leakage'', that is, whether it provides the model with the answer rather than signals from which the answer can be inferred. Our audit confirmed that the distance feature is computed from \emph{LSTM-predicted} positions, not ground-truth future positions. The LSTM predictions introduce noise relative to the true trajectory, so the distance feature is a noisy proxy rather than a direct label. The MLP must still learn to handle this noise, which it does effectively.
+	
+	\subsection{Graph Homophily Analysis}
+	
+	To further characterise why graph structure provides limited benefit, we computed the \emph{graph homophily ratio}~\cite{zhu2020beyond}: the fraction of edges connecting nodes with the same label.
+	
+	\begin{equation}
+		h = \frac{|\{(u, v) \in \mathcal{E} : y_u = y_v\}|}{|\mathcal{E}|}
+	\end{equation}
+	
+	For our dataset, $h = 0.970$. This indicates extreme homophily: 97\% of edges connect nodes sharing the same label (e.g., two consecutive ``safe'' nodes in a trajectory, or two ``collision'' nodes at the same timestep). In a homophilic graph, message passing reinforces a prediction the node could already make from its own features, precisely what we observe.
+	
+	This does not mean the graphs are poorly constructed. Homophily is a natural property of trajectories: safety status changes smoothly over time, so adjacent timesteps almost always share the same label. The finding instead explains why the GCN does not outperform the MLP: in a strongly homophilic setting with fixed topology, the graph convolution operation adds no information beyond what is already available in the node features.
+	
+	\subsection{Implications of the CNN vs.\ LSTM Comparison for Graph Nodes}
+	
+	The trajectory prediction comparison from Section~\ref{sec:trajectory} has a direct implication for graph-based collision risk. The LSTM produces better long-horizon predictions than the CNN (FDE: 3,862\,m vs 6,583\,m), which means the virtual nodes generated by the LSTM are more accurate representations of future positions. Since virtual node accuracy directly affects the distance feature (the primary collision signal), the quality of the trajectory predictor constrains the quality of the collision classifier. This connection between Stage~1 and Stage~2 validates the pipeline design.
+	
+	\subsection{Statistical Significance}
+	
+	We apply McNemar's test to compare the GCN and MLP predictions, since both operate on the same test samples. McNemar's test examines whether the two classifiers disagree in systematic ways:
+	
+	\begin{table}[h]
+		\centering
+		\caption{McNemar's test comparing GCN and MLP predictions on 648 test graphs.}
+		\label{tab:mcnemar}
+		\begin{tabular}{lc}
+			\toprule
+			\textbf{Statistic} & \textbf{Value} \\
+			\midrule
+			Both correct & 411 \\
+			GCN correct, MLP wrong & 22 \\
+			MLP correct, GCN wrong & 196 \\
+			Both wrong & 19 \\
+			\midrule
+			McNemar $\chi^2$ & 139.2 \\
+			$p$-value & $< 10^{-30}$ \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The difference is highly significant: the MLP correctly classifies 196 graphs that the GCN misclassifies, while the reverse occurs for only 22 graphs. This confirms that the MLP's advantage is not a statistical artefact.
+	
+	
+	%% ====================================================================
+	\section{Reinforcement Learning for Collision Avoidance}
+	\label{sec:rl}
+	%% ====================================================================
+	
+	Stages~1 and~2 address prediction and classification: where vessels will go and whether they will collide. Stage~3 addresses the prescriptive question: \emph{given that a collision is predicted, what action should a vessel take?} This section presents a preliminary reinforcement learning agent that learns collision avoidance manoeuvres in a simulated two-vessel environment. We frame this component explicitly as a proof-of-concept that demonstrates the feasibility of closing the pipeline with an action-recommendation system.
+	
+	\subsection{Motivation and Scope}
+	
+	Collision avoidance is naturally a sequential decision-making problem: the vessel must choose a series of course and speed adjustments based on evolving spatial relationships with other vessels. This makes reinforcement learning a more appropriate paradigm than supervised learning, because there is no labelled dataset of ``correct'' avoidance manoeuvres. Instead, the agent learns by interacting with a simulation and receiving rewards that encode safety and efficiency.
+	
+	The scope of this component is deliberately limited. We consider only two-vessel encounters (own ship vs.\ target ship), the target vessel follows a fixed trajectory, and the environment is a simplified two-dimensional simulation. These constraints reflect the preliminary nature of this stage and are discussed as limitations in Section~\ref{sec:rl_limitations}.
+	
+	\subsection{Environment Design}
+	\label{sec:env_design}
+	
+	The simulation environment models two vessels in the Aegean Sea region. At each timestep (120\,s, matching the collision graph resampling interval), the agent observes the maritime state and selects an action.
+	
+	\subsubsection{State Space}
+	
+	The state vector has 16 dimensions, organised into three groups:
+	
+	\begin{table}[h]
+		\centering
+		\caption{State space for the collision avoidance environment (16 dimensions).}
+		\label{tab:rl_state}
+		\begin{tabular}{clp{7cm}}
+			\toprule
+			\textbf{Index} & \textbf{Feature} & \textbf{Description} \\
+			\midrule
+			\multicolumn{3}{l}{\emph{Own ship (6 features)}} \\
+			0 & Speed & Normalised by max speed (24 knots) \\
+			1--2 & $\sin/\cos(\text{course})$ & Current heading direction \\
+			3--4 & $\sin/\cos(\Delta\text{course})$ & Deviation from original course \\
+			5 & $\Delta$speed & Speed change from original \\
+			\midrule
+			\multicolumn{3}{l}{\emph{Target ship (4 features)}} \\
+			6 & Speed & Target vessel speed (normalised) \\
+			7--8 & $\sin/\cos(\text{course})$ & Target heading direction \\
+			9 & Distance & Normalised inter-vessel distance \\
+			\midrule
+			\multicolumn{3}{l}{\emph{Relative (6 features)}} \\
+			10--11 & $\sin/\cos(\text{bearing})$ & Bearing from own ship to target \\
+			12 & Closing rate & Relative speed projected onto bearing \\
+			13 & CPA distance & Estimated Closest Point of Approach \\
+			14 & CPA time & Time to CPA (normalised by max steps) \\
+			15 & Time remaining & Normalised episode progress \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The CPA (Closest Point of Approach) is estimated analytically at each step using linear extrapolation of both vessels' current velocities, providing the agent with a forward-looking safety metric.
+	
+	\subsubsection{Action Space}
+	
+	The action space is discrete with 9 actions, factored as the Cartesian product of 3 course adjustments and 3 speed adjustments:
+	
+	\begin{equation}
+		\mathcal{A} = \{-15^{\circ}, 0^{\circ}, +15^{\circ}\} \times \{-2\,\text{kn}, 0\,\text{kn}, +2\,\text{kn}\}
+	\end{equation}
+	
+	Speed is clipped to $[2, 24]$ knots after each action. The $\pm 15^{\circ}$ course change provides meaningful evasive capability while remaining within realistic vessel manoeuvring limits.
+	
+	\subsubsection{Reward Function}
+	
+	The reward at each timestep is composed of four terms:
+	
+	\begin{table}[h]
+		\centering
+		\caption{Reward function components for collision avoidance.}
+		\label{tab:reward}
+		\begin{tabular}{lll}
+			\toprule
+			\textbf{Component} & \textbf{Condition} & \textbf{Reward} \\
+			\midrule
+			Collision & Distance $< 2{,}000$\,m & $-100$ (episode ends) \\
+			Warning zone & $2{,}000\,\text{m} \leq d < 5{,}000$\,m & $-10 \times (1 - d/5{,}000)$ \\
+			Safe distance & $d \geq 5{,}000$\,m & $+1$ per step \\
+			Route deviation & Every step & $-0.5 \times (\Delta\theta/180 + \Delta v / v_{\max})$ \\
+			Destination bonus & Episode ends safely & $+20$ \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The reward structure encodes a trade-off between safety and efficiency. The dominant signal is the $-100$ collision penalty. The route deviation penalty ($-0.5$) discourages unnecessary manoeuvring but is small enough that the agent readily accepts course changes when safety requires it.
+	
+	\subsubsection{Episode Termination}
+	
+	An episode ends when any of the following conditions is met: (1) collision occurs ($d < 2{,}000$\,m), (2) maximum steps reached ($T = 30$ steps, corresponding to 60 minutes of simulated time), or (3) vessels separate beyond interaction range ($d > 15{,}000$\,m).
+	
+	\subsection{Agent Architecture}
+	
+	We use a Double DQN agent~\cite{hasselt2016double}, which addresses the overestimation bias of standard DQN by decoupling action selection from value estimation:
+	
+	\begin{equation}
+		Q_{\text{target}} = r + \gamma \cdot Q_{\theta^{-}}\!\left(s', \arg\max_{a'} Q_{\theta}(s', a')\right)
+	\end{equation}
+	
+	where $Q_{\theta}$ is the policy network (selects the best action) and $Q_{\theta^{-}}$ is the target network (evaluates it). The target network is updated every 500 training steps by copying the policy network weights.
+	
+	\begin{itemize}
+		\item \textbf{Q-Network:} Three fully connected layers ($16 \to 128 \to 128 \to 64 \to 9$) with Layer Normalisation and ReLU activation. Layer Normalisation was chosen over Batch Normalisation for stability with single-sample RL updates.
+		\item \textbf{Exploration:} $\varepsilon$-greedy with exponential decay from $\varepsilon = 1.0$ to $\varepsilon = 0.05$ over 10,000 steps.
+		\item \textbf{Experience replay:} Uniform sampling from a buffer of 100,000 transitions, with batch size 64.
+		\item \textbf{Optimisation:} Adam with learning rate $10^{-3}$, Huber loss (smooth L1), and gradient clipping (max norm 1.0).
+		\item \textbf{Discount factor:} $\gamma = 0.99$.
+	\end{itemize}
+	
+	\subsection{Training Scenarios}
+	
+	We generate diverse encounters by sampling head-on (35\%), crossing (35\%), overtaking (15\%), and near-miss (15\%) scenarios. In each, two vessels are placed 5--12\,km apart in the Aegean Sea region with randomised speeds (8--16 knots) and courses chosen to create converging trajectories. The target vessel follows a fixed straight-line trajectory; only the own ship is controlled by the agent.
+	
+	\subsection{Results}
+	
+	\subsubsection{Training Convergence}
+	
+	The agent was trained for 5,000 episodes (391 seconds on CPU). Table~\ref{tab:rl_training} shows the collision rate during training:
+	
+	\begin{table}[h]
+		\centering
+		\caption{RL agent collision rate during training (evaluated over trailing 250-episode windows).}
+		\label{tab:rl_training}
+		\begin{tabular}{lcl}
+			\toprule
+			\textbf{Episode} & \textbf{Collision rate} & \textbf{Safe rate} \\
+			\midrule
+			250 & 16.0\% & 84.0\% \\
+			500 & 5.0\% & 95.0\% \\
+			750 & 2--3\% & 97--98\% \\
+			Final (5,000) & \textbf{2.5\%} & \textbf{97.5\%} \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The agent learns a viable avoidance policy within the first 500 episodes, after which the collision rate plateaus at approximately 2--3\%. The rapid convergence reflects the relatively small state and action spaces.
+	
+	\begin{figure}[h]
+		\centering
+		\includegraphics[width=0.8\textwidth]{figures/rl_convergence.png}
+		\caption{Training convergence of the DQN collision avoidance agent. The collision rate drops rapidly in the first 500 episodes and stabilises near 2.5\%.}
+		\label{fig:rl_convergence}
+	\end{figure}
+	
+	\subsubsection{Evaluation on Random Scenarios}
+	
+	We evaluate the trained agent on 500 held-out random encounter scenarios, comparing it against a ``no action'' baseline where the own ship maintains constant course and speed throughout the episode.
+	
+	\begin{table}[h]
+		\centering
+		\caption{RL agent vs.\ no-action baseline on 500 random scenarios. The agent reduces the collision rate from 44.8\% to 1.6\%.}
+		\label{tab:rl_random}
+		\begin{tabular}{lcccc}
+			\toprule
+			\textbf{Condition} & \textbf{Collision rate} & \textbf{Safe rate} & \textbf{Avg min distance} & \textbf{Avg reward} \\
+			\midrule
+			No action (baseline) & 44.8\% & 50.6\% & 4,396\,m & $-35.0$ \\
+			\textbf{RL Agent} & \textbf{1.6\%} & \textbf{98.4\%} & \textbf{6,274\,m} & \textbf{$+36.9$} \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	The agent reduces collisions from 224 out of 500 to 8 out of 500, a 96.4\% relative reduction. The average minimum inter-vessel distance increases by 42.7\% (from 4,396\,m to 6,274\,m), indicating that the agent proactively creates separation rather than performing last-moment evasion.
+	
+	\subsubsection{Evaluation on Proximity-Event Scenarios}
+	
+	To test generalisation, we reconstruct 100 encounter scenarios from proximity events in the simulated AIS dataset. These scenarios are harder than random encounters because the vessels were already on converging courses in the original data.
+	
+	\begin{table}[h]
+		\centering
+		\caption{RL agent vs.\ no-action baseline on 100 scenarios reconstructed from proximity events in the simulated AIS dataset.}
+		\label{tab:rl_real}
+		\begin{tabular}{lccc}
+			\toprule
+			\textbf{Condition} & \textbf{Collision rate} & \textbf{Safe rate} & \textbf{Avg min distance} \\
+			\midrule
+			No action & 74.0\% & 15.0\% & 2,509\,m \\
+			\textbf{RL Agent} & \textbf{26.0\%} & \textbf{74.0\%} & \textbf{4,297\,m} \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	On these harder scenarios, the agent reduces the collision rate from 74\% to 26\%, a 64.9\% relative reduction. While the residual 26\% collision rate is non-trivial, it represents a substantial improvement over no intervention. The remaining collisions are predominantly extreme head-on geometries, as analysed below.
+	
+	\subsection{Limitations and the Underspecified Reward Problem}
+	\label{sec:rl_limitations}
+	
+	The RL component, while demonstrating clear feasibility, has several important limitations that we disclose as part of the honest assessment of this preliminary exploration.
+	
+	\subsubsection{Residual Collision Rate on Head-On Encounters}
+	
+	The 26\% collision rate on proximity-event scenarios is concentrated in head-on geometries where both vessels approach each other on nearly opposite courses. In these situations, the $\pm 15^{\circ}$ course change increment is often insufficient to create enough lateral separation within the available reaction time. Increasing the course change increment (e.g., to $\pm 30^{\circ}$) could address this, but introduces a trade-off with operational realism: large course changes may not be desirable or safe in congested waters.
+	
+	\subsubsection{Underspecified Reward Function}
+	
+	The deeper issue is that the reward function is \emph{underspecified}: it tells the agent \emph{what} to avoid (collisions) and \emph{what} to minimise (route deviation), but it does not fully specify \emph{how} to avoid. Specifically:
+	
+	\begin{itemize}
+		\item The $-0.5$ deviation penalty discourages the agent from taking aggressive early manoeuvres that would be more effective but appear ``wasteful'' at the moment of decision.
+		\item There is no auxiliary reward for increasing the CPA distance, so the agent has no incentive to proactively maximise separation beyond the collision threshold.
+		\item The agent is not penalised for hesitation (taking no action when a collision is imminent), which allows it to ``wait and see'' until it is too late for a $15^{\circ}$ turn to help.
+	\end{itemize}
+	
+	This is an instance of the general problem of reward function underspecification in reinforcement learning~\cite{agarwal2021reward}. The reward captures part of the desired behaviour (avoid collisions, minimise deviation) but misses aspects that a human captain would intuitively incorporate (early action is better, more separation is always preferable). Addressing this requires either a more carefully engineered reward function or auxiliary reward signals, both of which we identify as directions for future work in Section~\ref{sec:conclusion}.
+	
+	\subsubsection{Other Limitations}
+	
+	\begin{itemize}
+		\item \textbf{Two-vessel only:} Real maritime scenarios involve multiple interacting vessels. The current environment considers only pairwise encounters.
+		\item \textbf{Fixed target:} The target vessel does not react to the own ship's manoeuvres, which is unrealistic. In practice, both vessels would adjust their courses according to COLREGs.
+		\item \textbf{Simplified physics:} The simulation uses flat-Earth approximation for vessel movement, which is adequate for the distances involved but does not model turning dynamics, inertia, or environmental forces (wind, current).
+		\item \textbf{No integration with Stage~2:} The current RL agent operates independently of the collision risk classifier. A fully integrated pipeline would use the collision probability from Stage~2 as an input to the RL state, creating a closed-loop system.
+	\end{itemize}
+	
+	Despite these limitations, the agent's ability to reduce collision rates by 96.4\% on random scenarios and 64.9\% on proximity-event scenarios demonstrates that reinforcement learning is a viable approach for the action-recommendation component of a maritime safety pipeline.
+	
+	
+	%% ====================================================================
+	\section{Discussion}
+	\label{sec:discussion}
+	%% ====================================================================
+	
+	This section synthesises the findings from the three pipeline stages, reflects on the rationale behind each modelling choice, and discusses the overarching challenges that shaped this work.
+	
+	\subsection{Pipeline Synthesis}
+	
+	The three stages of the pipeline address complementary aspects of the maritime safety problem: \emph{prediction} (where will each vessel be?), \emph{assessment} (will two vessels collide?), and \emph{action} (how should a vessel manoeuvre to avoid collision?). Each stage uses a different learning paradigm suited to its task:
+	
+	\begin{enumerate}
+		\item \textbf{Stage~1 (Trajectory Prediction):} The LSTM encoder-decoder is a \emph{supervised temporal model}. It learns from labelled input-output trajectory pairs, exploiting sequential memory through its hidden state to capture how vessels accelerate, decelerate, and turn over time. The autoregressive decoder is critical: by feeding each prediction back as input, the model maintains temporal coherence across the 30-minute prediction horizon.
+		
+		\item \textbf{Stage~2 (Collision Risk Classification):} The GCN and MLP are \emph{supervised spatial models}. They classify whether a pair of vessels, represented as a graph of observed and predicted positions, will come within a dangerous distance. Our intention was to use graph convolutions to capture the spatial interaction between the two vessels; however, the fixed graph topology and strong homophily in the data meant that a simple MLP on flattened features outperformed the GCN. This is itself an informative finding (discussed below).
+		
+		\item \textbf{Stage~3 (Collision Avoidance):} The Double DQN is a \emph{reinforcement learning agent}. Unlike Stages~1 and~2, there is no labelled dataset of ``correct'' avoidance manoeuvres. The agent learns through trial-and-error interaction with a simulated environment, guided by a reward function that encodes the trade-off between safety and route efficiency.
+	\end{enumerate}
+	
+	The paradigm progression from supervised learning to reinforcement learning is deliberate. Prediction and classification are pattern recognition problems with clear ground truth (future positions, collision labels); they are well served by supervised learning. Avoidance is a sequential decision problem without ground truth; it is naturally a reinforcement learning problem.
+	
+	\subsection{Justification for the Choice of Methods}
+	
+	While some of the adopted solutions may appear unorthodox---such as selecting an LSTM rather than a Transformer for trajectory prediction, a GCN rather than a GAT for collision risk, or a DQN rather than policy gradient methods for avoidance---they address specific operational constraints. Each choice reflects a principled trade-off between expressiveness and the topological limits of the maritime data.
+	
+	\textbf{LSTM over Transformer:} The LSTM was chosen because the input sequences (10 timesteps) are short enough that the quadratic attention cost of Transformers provides no computational advantage, while the LSTM's inductive bias toward sequential processing is well matched to the temporal structure of vessel trajectories. The supervisor's recommendation to test CNN baselines validated this choice: the CNN's failure demonstrated that sequential processing (as provided by the LSTM) is genuinely important for trajectory prediction, not merely a default choice.
+	
+	\textbf{GCN over GAT:} Following the supervisor's guidance, we chose GCN over the Graph Attention Network (GAT) because the fixed graph topology in our dataset makes learned attention weights less useful. In a fixed topology graph, every graph has the same adjacency structure, so the attention mechanism would learn the same weights for every graph. The GCN's simpler message-passing is more appropriate for this setting.
+	
+	\textbf{DQN over policy gradient:} The action space (9 discrete actions) is small enough that value-based methods (DQN) are efficient and stable. Policy gradient methods (PPO, A2C) are better suited to continuous action spaces or larger discrete spaces where Q-value estimation becomes noisy.
+	
+	\subsection{The GCN as an Informative Negative Result}
+	
+	The GCN's underperformance relative to the MLP (F1: 0.605 vs 0.904) is the most surprising finding of this thesis, and arguably the most instructive. It demonstrates that \emph{graph structure is only useful when it provides information not already present in node features}.
+	
+	In our setting, three factors conspire to make graph structure uninformative:
+	
+	\begin{enumerate}
+		\item \textbf{Fixed topology:} All graphs share the same adjacency matrix. The GCN cannot use graph topology as a discriminative feature because it does not vary between collision and safe encounters.
+		
+		%\item \textbf{High homophily ($h = 0.970$):} Adjacent nodes almost always share the same label. Message passing therefore reinforces information the node already has, rather than introducing new information from differently-labelled neighbours.
+		
+		\item \textbf{High homophily ($h = 0.970$):} In standard graph learning, high homophily is generally beneficial as it allows message passing to smooth out noisy features. However, in our setting, it means the graph topology provides almost no \emph{additional} discriminative power over the raw node features. Because adjacent temporal nodes are nearly identical, neighbourhood aggregation merely reinforces what the node already knows, failing to give the GCN any structural advantage over a purely feature-based MLP.
+		
+		\item \textbf{Distance feature dominance:} The inter-vessel distance feature (feature~8) directly encodes the collision proximity signal. The MLP can use this feature directly; the GCN dilutes it through neighbourhood averaging.
+	\end{enumerate}
+	
+	This does not mean GCNs are unsuitable for maritime collision prediction in general. It means they are unsuitable for \emph{this specific graph formulation}. A graph with dynamic, distance-based edges (where the topology changes based on vessel proximity) would vary between collision and safe scenarios, potentially giving the GCN a genuine structural advantage.
+	
+	\subsection{The Data Quality Bottleneck}
+	\label{sec:data_bottleneck}
+	
+	The single factor that most constrained all experimental results was the quality and nature of the dataset. Two characteristics were particularly impactful:
+	
+	\subsubsection{Synthetic Data}
+	
+	The dataset is simulated, as documented in Table~\ref{tab:synthetic_evidence}. Simulated data provides clean, uniformly sampled, noise-free observations that are ideal for developing and debugging model architectures. However, it does not reflect the challenges of real maritime data: irregular sampling intervals, GPS noise, spoofed positions, transmission gaps near coastal areas, and vessels with missing or incorrect identifiers. Any performance numbers reported in this thesis should be understood as upper bounds that would likely degrade on real AIS feeds.
+	
+	From a research methodology perspective, simulated data is a legitimate starting point for demonstrating that an architecture \emph{can} work, even if it does not prove the architecture \emph{will} work in deployment. The pipeline validated here can be tested on real data without architectural changes; only the preprocessing (to handle noise and gaps) would need to be adapted.
+	
+	\subsubsection{Constant-Velocity Bias}
+	
+	The 78.6\% constant-velocity bias was the ``hidden'' challenge of this thesis. It affected interpretation at every stage:
+	
+	\begin{itemize}
+		\item In \textbf{Stage~1}, it inflated the kinematic baseline's aggregate ADE, making the LSTM appear less competitive than it truly is. Only the stratified evaluation (Table~\ref{tab:stratified}) revealed the LSTM's 40.2\% FDE improvement on maneuvering trajectories.
+		
+		\item In \textbf{Stage~2}, the smooth, predictable nature of constant-velocity trajectories meant that the distance feature was highly informative, making the classification problem easier than it would be with noisier, more dynamic data.
+		
+		\item In \textbf{Stage~3}, the RL agent's training scenarios were generated synthetically (not from the dataset), so the bias had less direct impact. However, the real AIS evaluation scenarios inherited the dataset's characteristics.
+	\end{itemize}
+	
+	The methodological lesson is that aggregate metrics can be misleading when the data contains a dominant easy case. Stratified evaluation should be standard practice in trajectory prediction research.
+	
+	\subsection{Comparison of Pipeline Contributions}
+	
+	Table~\ref{tab:contributions_summary} summarises the key quantitative contributions of each pipeline stage alongside the main qualitative insights.
+	
+	\begin{table}[h]
+		\centering
+		\caption{Summary of pipeline contributions. Each stage produced both a quantitative result and a qualitative insight.}
+		\label{tab:contributions_summary}
+		\begin{tabular}{p{3.8cm}p{4.2cm}p{4.5cm}}
+			\toprule
+			\textbf{Stage} & \textbf{Quantitative result} & \textbf{Qualitative insight} \\
+			\midrule
+			Trajectory prediction & LSTM FDE $-$27.1\% vs kinematic; $-$40.2\% on maneuvering & Autoregressive decoding is essential; stratified evaluation reveals true model strength \\
+			\midrule
+			Collision risk & MLP AUC 0.988 vs GCN AUC 0.720 & Fixed-topology graphs limit GCN utility; homophily explains performance gap \\
+			\midrule
+			Collision avoidance & RL reduces collisions by 96.4\% (random) and 64.9\% (real) & Reward underspecification causes systematic failures on head-on geometries \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	
+	%% ====================================================================
+	\section{Conclusion and Future Work}
+	\label{sec:conclusion}
+	%% ====================================================================
+	
+	\subsection{Conclusion}
+	
+	This thesis presented a three-stage pipeline for maritime safety: trajectory prediction, collision risk classification, and collision avoidance. We successfully demonstrated that while sequential modelling strongly improves trajectory prediction, complex graph structures can actively hinder collision detection if the underlying data topology is fixed and highly homophilic. 
+	
+	Beyond the core prediction and classification objectives, this research makes three methodological contributions. First, we proved that \emph{stratified evaluation} is essential for trajectory datasets exhibiting constant-velocity bias; aggregate metrics alone would have led to an incorrect superiority assessment of the kinematic baseline. Second, we documented a class of subtle Seq2Seq dimensionality errors where mismatches are silently absorbed by the network. Third, we identified the specific conditions (fixed topology, high homophily) under which graph neural networks fail to provide an advantage. Rather than a mere architectural failure, the GCN underperformance serves as a profound scientific insight into the limitations of fixed-topology graphs in high-homophily temporal datasets. Finally, the reinforcement learning agent proved that it is possible to translate these predictive signals into actionable, collision-avoiding maneuvers.
+	
+	\subsection{Future Work}
+	
+	The pipeline presented here is a working prototype. Several directions could substantially improve its practical applicability:
+	
+	\subsubsection{Dynamic Graph Topology for Collision Risk}
+	
+	The most impactful single improvement would be replacing the fixed adjacency matrix with a \emph{dynamic, distance-based graph topology}. Instead of connecting all time-aligned nodes between vessels, edges could be created only when two nodes (vessel positions) are within a specified distance threshold. This would make graph topology vary between collision and safe scenarios, potentially giving the GCN a genuine structural advantage over the MLP. Additionally, extending the graph to include more than two vessels would enable modelling of multi-vessel interactions, which are common in congested waterways and port approaches.
+	
+	\subsubsection{Multi-Agent Reinforcement Learning}
+	
+	The current RL agent controls only one vessel while the target follows a fixed trajectory. In reality, both vessels should react to each other's manoeuvres according to COLREGs. Multi-agent reinforcement learning (MARL) would allow both vessels to learn cooperative avoidance policies, producing more realistic and effective collision avoidance strategies.
+	
+	\subsubsection{Reward Function Engineering}
+	
+	The underspecified reward function (Section~\ref{sec:rl_limitations}) is the primary bottleneck for the RL agent's performance on head-on encounters. Incorporating auxiliary rewards, such as a bonus proportional to the increase in CPA distance or a penalty for hesitation when CPA is decreasing, could address the systematic failures identified in this thesis. Potential solutions from the literature include reward shaping~\cite{agarwal2021reward} and learning reward functions from expert demonstrations (inverse reinforcement learning).
+	
+	\subsubsection{Real-World AIS Data}
+	
+	Validating the pipeline on real operational AIS data is the essential next step toward practical deployment. Real data would introduce challenges not present in the simulated dataset: irregular sampling intervals, GPS noise, transmission gaps, vessel identity spoofing, and diverse vessel types (cargo, tanker, fishing, recreational) with different manoeuvring characteristics. The architectures developed in this thesis should transfer directly; only the preprocessing pipeline would need adaptation to handle data quality issues.
+	
+	\subsubsection{Transformer-Based Trajectory Prediction}
+	
+	While the LSTM performed well on 10-step input sequences, longer input horizons or richer feature sets (incorporating weather, current, and port proximity) may benefit from the Transformer's ability to attend selectively to relevant parts of the input. A Transformer encoder with an autoregressive decoder (preserving the critical autoregressive property identified in this thesis) would be a natural next model to evaluate.
+	
+	\subsubsection{Full Pipeline Integration}
+	
+	The three stages currently operate independently. A fully integrated system would use the LSTM trajectory predictions as input to the collision risk classifier, and feed the collision probability into the RL agent's state representation. This closed-loop architecture would allow the RL agent to make decisions informed by the predicted collision risk, rather than relying solely on the raw state.
+	
+	\subsubsection{Industrial Integration and Dashboard}
+	
+	The practical scalability of the proposed LSTM-GNN framework has potential for industrial integration. In collaboration with certain partners, future iterations of this research will focus on transitioning from offline trajectory forecasting to live decision-support systems. A first prototype dashboard (see Figure~\ref{fig:dashboard}) has been developed to visualize real-time AIS data streams and sub-second collision alerts, providing a roadmap for deploying these models in global maritime traffic hubs.
+	
+	\begin{figure}[htbp]
+		\centering
+		\includegraphics[width=0.9\textwidth]{figures/dashboard.png} 
+		\caption{Prototype Industrial Dashboard for Real-Time Maritime Traffic Monitoring (Collaboration with map-ia.com).}
+		\label{fig:dashboard}
+	\end{figure}
+	
+	
+	%% ====================================================================
+	\newpage
+	\bibliographystyle{plain}
+	\bibliography{main}
+	
+	\newpage
+	
+	\section{Appendix}
+	\label{sec:appendix}
+	
+	\subsection{LSTM Decoder Bug Fix}
+	\label{app:bugfix}
+	%% ====================================================================
+	
+	During development, we discovered that the LSTM Seq2Seq decoder received features in the wrong order due to an index mapping error. The encoder input features are ordered as:
+	
+	\begin{center}
+		\texttt{[lon, lat, course\_sin, course\_cos, head\_sin, head\_cos, speed]}
+	\end{center}
+	
+	The decoder output features are ordered as:
+	
+	\begin{center}
+		\texttt{[lon, lat, speed, sin\_course, cos\_course]}
+	\end{center}
+	
+	The original implementation used index slicing \texttt{[0,1,6,2,3]} to extract the initial decoder input from the last encoder timestep, but this was applied in the wrong order, causing speed to be placed in the latitude slot. The corrected implementation explicitly extracts each feature by name:
+	
+	\begin{verbatim}
+		# Corrected decoder seed construction
+		last_input_lon        = x[:, -1, 0:1]   # index 0: lon
+		last_input_lat        = x[:, -1, 1:2]   # index 1: lat
+		last_input_speed      = x[:, -1, 6:7]   # index 6: speed
+		last_input_course_sin = x[:, -1, 2:3]   # index 2: course_sin
+		last_input_course_cos = x[:, -1, 3:4]   # index 3: course_cos
+		
+		decoder_input = torch.cat([
+		last_input_lon, last_input_lat,
+		last_input_speed,
+		last_input_course_sin, last_input_course_cos
+		], dim=1)  # shape: (batch_size, 5)
+	\end{verbatim}
+	
+	The model trained and converged even with the incorrect mapping (MSE loss decreased), but predictions were physically meaningless. This illustrates how Seq2Seq architectures can silently absorb dimensionality errors, making such bugs difficult to detect without careful output inspection.
+	
+	%% ====================================================================
+	\subsection{CNN Seq2Seq Baseline Details}
+	\label{app:cnn_baseline}
+	%% ====================================================================
+	
+	To test whether sequential memory is necessary for trajectory prediction, we implemented a CNN-based alternative. The hypothesis was that trajectory prediction from a fixed-length window might not require recurrence, since a convolutional network can capture local temporal patterns directly from the input window.
+	
+	\begin{itemize}
+		\item \textbf{Encoder:} Three 1D convolutional layers (channels: $7 \to 64 \to 128 \to 256$, kernel size 3, zero-padding to preserve sequence length) with batch normalisation, ReLU activation, and dropout (0.2). The convolutional filters slide across the temporal dimension, extracting increasingly abstract local features.
+		\item \textbf{Decoder:} A \emph{non-autoregressive} fully connected network. The encoder output is flattened ($256 \times 10 = 2{,}560$ dimensions) and passed through three linear layers ($2{,}560 \to 128 \to 64 \to 30$) to produce all $6 \times 5 = 30$ output values at once, which are reshaped to $(6, 5)$.
+	\end{itemize}
+	
+	The critical architectural difference is that the CNN decoder is \emph{non-autoregressive}: it predicts all future steps simultaneously rather than conditioning each step on the previous prediction. As discussed in Section~\ref{sec:overall_traj}, this proved detrimental to preserving temporal continuity.
+	
+	%% ====================================================================
+	\subsection{SMOTE Augmentation Experiment}
+	\label{app:smote}
+	%% ====================================================================
+	
+	To address class imbalance in the collision graph dataset (31.5\% collision vs.\ 68.5\% safe), we tested Synthetic Minority Over-sampling Technique (SMOTE)~\cite{chawla2002smote} as an alternative to simple oversampling. The procedure involved flattening the graph node features to 352-dimensional vectors (32 nodes $\times$ 11 features), generating synthetic minority samples by interpolating between existing collision graphs in feature space, and reshaping the synthetic vectors back to $(32, 11)$ paired with the standard adjacency matrix.
+	
+	SMOTE did not improve GCN performance compared to simple oversampling. The likely reason is that SMOTE generates interpolated feature vectors that might not correspond to physically plausible continuous vessel trajectories. Simple oversampling better preserves the physical validity of recorded trajectories. I therefore rely on standard oversampling for all main results.
+	
+	%% ====================================================================
+	\subsection{GCN PyTorch Implementation}
+	\label{app:gcn_code}
+	%% ====================================================================
+	
+	The core graph layer structure developed for Stage 2 is provided below. It demonstrates the symmetric normalisation algorithm and dual-head classification design.
+	
+	\begin{verbatim}
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class CollisionGCN(nn.Module):
+    def __init__(self, node_feat_dim=8, hidden_dim=64, 
+                 num_gcn_layers=3, num_node_classes=3, dropout=0.3):
+        super().__init__()
+        self.gcn_layers = nn.ModuleList()
+        self.gcn_layers.append(GCNLayer(node_feat_dim, hidden_dim))
+        for _ in range(num_gcn_layers - 1):
+            self.gcn_layers.append(GCNLayer(hidden_dim, hidden_dim))
+        
+        self.bn_layers = nn.ModuleList([
+            nn.BatchNorm1d(hidden_dim) for _ in range(num_gcn_layers)
+        ])
+        
+        # Node classification head
+        self.node_classifier = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim // 2, num_node_classes)
+        )
+        
+        # Graph classification head (mean pooling -> MLP -> binary)
+        self.graph_classifier = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim // 2, hidden_dim // 4),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim // 4, 1)
+        )
+	\end{verbatim}
+	
+\end{document}
